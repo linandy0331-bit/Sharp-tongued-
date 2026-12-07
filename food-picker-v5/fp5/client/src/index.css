@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+/* ── iOS 深色系統色 ─────────────────────────────────────────── */
+@theme {
+  --color-bg: #000000;
+  --color-bg2: #1c1c1e;
+  --color-bg3: #2c2c2e;
+  --color-sep: rgba(84, 84, 88, 0.55);
+  --color-label: #ffffff;
+  --color-label2: rgba(235, 235, 245, 0.6);
+  --color-label3: rgba(235, 235, 245, 0.3);
+  --color-cyan: #64d2ff;
+  --color-blue: #0a84ff;
+  --color-red: #ff453a;
+  --color-orange: #ff9f0a;
+  --color-yellow: #ffd60a;
+  --color-green: #30d158;
+  --color-pink: #ff375f;
+  --color-purple: #bf5af2;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Noto Sans TC", "Helvetica Neue", sans-serif;
+  --font-round: ui-rounded, "SF Pro Rounded", -apple-system, "PingFang TC", sans-serif;
+}
+
+:root {
+  color-scheme: dark;
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+}
+
+* { -webkit-tap-highlight-color: transparent; box-sizing: border-box; }
+html, body { background: #000; color: #fff; margin: 0; overscroll-behavior-y: none; }
+body { font-family: var(--font-sans); -webkit-font-smoothing: antialiased; -webkit-user-select: none; user-select: none; }
+input, textarea, [contenteditable] { -webkit-user-select: text; user-select: text; }
+@layer base { input, textarea, select, button { font: inherit; color: inherit; } }
+/* iOS 輸入框 < 16px 會自動放大，統一 16px */
+@layer base { input, textarea, select { font-size: 16px; } }
+button { cursor: pointer; }
+::-webkit-scrollbar { display: none; }
+
+.pt-safe { padding-top: max(var(--sat), 12px); }
+.pb-safe { padding-bottom: max(var(--sab), 10px); }
+.tabular { font-variant-numeric: tabular-nums; }
+.font-round { font-family: var(--font-round); }
+
+/* iOS 材質：毛玻璃 */
+.material { background: rgba(28, 28, 30, 0.72); -webkit-backdrop-filter: saturate(180%) blur(24px); backdrop-filter: saturate(180%) blur(24px); }
+.material-thin { background: rgba(0, 0, 0, 0.55); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); }
+
+/* iOS 分組列表 */
+.group-list { background: var(--color-bg2); border-radius: 12px; overflow: hidden; }
+.group-list > * + * { box-shadow: inset 0 0.5px 0 var(--color-sep); }
+.ios-input { width: 100%; background: var(--color-bg3); border-radius: 10px; padding: 11px 14px; outline: none; border: 1px solid transparent; transition: border-color .15s; }
+.ios-input:focus { border-color: rgba(100, 210, 255, 0.6); }
+.ios-input::placeholder { color: var(--color-label3); }
+
+/* 背景氛圍 */
+.ambient::before {
+  content: ""; position: fixed; inset: -20% -20% auto -20%; height: 70vh; pointer-events: none; z-index: 0;
+  background: radial-gradient(closest-side, rgba(255, 69, 58, 0.16), transparent 70%) 15% 30% / 70% 70% no-repeat,
+              radial-gradient(closest-side, rgba(100, 210, 255, 0.14), transparent 70%) 85% 10% / 70% 70% no-repeat;
+  animation: drift 18s ease-in-out infinite alternate;
+}
+@keyframes drift { from { transform: translate3d(0, 0, 0) } to { transform: translate3d(0, 6vh, 0) scale(1.08) } }
+
+@keyframes shimmer { 0% { background-position: -200% 0 } 100% { background-position: 200% 0 } }
+.shimmer { background: linear-gradient(90deg, rgba(255,255,255,0.04) 25%, rgba(255,255,255,0.12) 50%, rgba(255,255,255,0.04) 75%); background-size: 200% 100%; animation: shimmer 1.4s infinite; }
+
+@keyframes bulb { 0%, 100% { opacity: 1; filter: brightness(1.4) } 50% { opacity: .35; filter: brightness(.7) } }
+@keyframes wobble { 0%,100% { transform: rotate(0) } 25% { transform: rotate(-14deg) } 75% { transform: rotate(8deg) } }
+@keyframes glowPulse { 0%,100% { box-shadow: 0 0 0 0 rgba(255,69,58,.55) } 50% { box-shadow: 0 0 0 10px rgba(255,69,58,0) } }
+.glow-pulse { animation: glowPulse 1.8s ease-out infinite; }
+@keyframes rainbow { to { filter: hue-rotate(360deg) } }
+
+/* 防止 vaul sheet 底下內容被選取 */
+[data-vaul-drawer] { -webkit-user-select: none; user-select: none; }
+[data-vaul-drawer] input, [data-vaul-drawer] textarea { -webkit-user-select: text; user-select: text; }

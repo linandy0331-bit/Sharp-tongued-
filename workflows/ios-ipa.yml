@@ -1,0 +1,206 @@
+# 打包 iOS IPA（Capacitor）
+# - 沒設簽章 Secrets → 產出「未簽章 IPA」（可用 Sideloadly / AltStore 自簽安裝）
+# - 有設簽章 Secrets → 產出「已簽章 IPA」（ad-hoc / App Store / development）
+#
+# 需要的 Secrets（Settings → Secrets and variables → Actions）——只有要簽章才需要：
+#   BUILD_CERTIFICATE_BASE64   .p12 憑證做 base64
+#   P12_PASSWORD               .p12 密碼
+#   PROVISIONING_PROFILE_BASE64  .mobileprovision 做 base64
+#   KEYCHAIN_PASSWORD          隨便一組字串（暫時鑰匙圈用）
+# 可選 Variables：
+#   VITE_API_BASE              App 要打的後端網址，例如 https://your-server.example.com
+
+name: iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      export_method:
+        description: "簽章匯出方式（沒設簽章 Secrets 時忽略，一律產出未簽章 IPA）"
+        type: choice
+        default: ad-hoc
+        options: [ad-hoc, app-store, development]
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  APP_DIR: food-picker-v5/fp5
+  EXPORT_METHOD: ${{ inputs.export_method || 'ad-hoc' }}
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ${{ env.APP_DIR }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: ${{ env.APP_DIR }}/package.json
+
+      # Capacitor 9 CLI 需要 Node >= 24
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: ${{ env.APP_DIR }}/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          # 專案還沒把 Capacitor 加進 package.json 的話，在 CI 裡補上
+          if ! node -e "require.resolve('@capacitor/ios/package.json')" 2>/dev/null; then
+            pnpm add @capacitor/core@^9 @capacitor/ios@^9 @capacitor/haptics@^9
+            pnpm add -D @capacitor/cli@^9
+          fi
+
+      - name: Build web
+        env:
+          VITE_API_BASE: ${{ vars.VITE_API_BASE }}
+        run: pnpm build
+
+      - name: Generate iOS project
+        run: |
+          rm -rf ios        # ios/ 在 .gitignore 裡，每次重新產生
+          npx cap add ios
+          npx cap sync ios
+
+      - name: Patch Info.plist & version
+        run: |
+          PLIST=ios/App/App/Info.plist
+          add() { /usr/libexec/PlistBuddy -c "Add :$1 string $2" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :$1 $2" "$PLIST"; }
+          add NSLocationWhenInUseUsageDescription "用你的位置找附近餐廳"
+          add NSCameraUsageDescription "拍照戳朋友、拍食物"
+          add NSContactsUsageDescription "比對通訊錄找好友（只傳雜湊）"
+
+          PBX=ios/App/App.xcodeproj/project.pbxproj
+          VERSION=$(node -p "require('./package.json').version")
+          sed -i '' "s/MARKETING_VERSION = [^;]*;/MARKETING_VERSION = $VERSION;/g" "$PBX"
+          sed -i '' "s/CURRENT_PROJECT_VERSION = [^;]*;/CURRENT_PROJECT_VERSION = ${{ github.run_number }};/g" "$PBX"
+
+      - name: Detect signing secrets
+        id: sign
+        env:
+          CERT: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          PROFILE: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          if [ -n "$CERT" ] && [ -n "$PROFILE" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::沒有簽章 Secrets，將產出未簽章 IPA"
+          fi
+
+      # ───────── 已簽章 ─────────
+      - name: Install certificate & profile
+        if: steps.sign.outputs.enabled == 'true'
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          PROVISIONING_PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          CERT_PATH=$RUNNER_TEMP/cert.p12
+          PP_PATH=$RUNNER_TEMP/profile.mobileprovision
+          KEYCHAIN_PATH=$RUNNER_TEMP/build.keychain-db
+          KC_PW=${KEYCHAIN_PASSWORD:-$(uuidgen)}
+
+          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o "$CERT_PATH"
+          echo -n "$PROVISIONING_PROFILE_BASE64" | base64 --decode -o "$PP_PATH"
+
+          security create-keychain -p "$KC_PW" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KC_PW" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KC_PW" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+          # 從 profile 讀出 UUID / Team / Bundle ID
+          security cms -D -i "$PP_PATH" > $RUNNER_TEMP/pp.plist
+          PP_UUID=$(/usr/libexec/PlistBuddy -c "Print :UUID" $RUNNER_TEMP/pp.plist)
+          TEAM_ID=$(/usr/libexec/PlistBuddy -c "Print :TeamIdentifier:0" $RUNNER_TEMP/pp.plist)
+          APP_ID=$(/usr/libexec/PlistBuddy -c "Print :Entitlements:application-identifier" $RUNNER_TEMP/pp.plist)
+          BUNDLE_ID=${APP_ID#"$TEAM_ID".}
+
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          cp "$PP_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/"$PP_UUID".mobileprovision
+
+          if [ "$EXPORT_METHOD" = "development" ]; then IDENTITY="Apple Development"; else IDENTITY="Apple Distribution"; fi
+
+          # 只改 App target 的簽章設定（不要用命令列覆寫，會波及 SPM 套件）
+          PBX=ios/App/App.xcodeproj/project.pbxproj
+          sed -i '' "s/CODE_SIGN_STYLE = Automatic;/CODE_SIGN_STYLE = Manual; DEVELOPMENT_TEAM = $TEAM_ID; PROVISIONING_PROFILE_SPECIFIER = \"$PP_UUID\";/g" "$PBX"
+          sed -i '' "s/CODE_SIGN_IDENTITY = \"iPhone Developer\";/CODE_SIGN_IDENTITY = \"$IDENTITY\";/g" "$PBX"
+          if [[ "$BUNDLE_ID" != *"*"* ]]; then
+            sed -i '' "s/PRODUCT_BUNDLE_IDENTIFIER = [^;]*;/PRODUCT_BUNDLE_IDENTIFIER = $BUNDLE_ID;/g" "$PBX"
+          else
+            BUNDLE_ID=$(node -p "require('./capacitor.config.json').appId")
+          fi
+
+          case "$EXPORT_METHOD" in
+            ad-hoc)      METHOD=release-testing ;;
+            app-store)   METHOD=app-store-connect ;;
+            development) METHOD=debugging ;;
+          esac
+
+          cat > $RUNNER_TEMP/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>$METHOD</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>provisioningProfiles</key><dict>
+              <key>$BUNDLE_ID</key><string>$PP_UUID</string>
+            </dict>
+          </dict></plist>
+          EOF
+
+      - name: Archive & export (signed)
+        if: steps.sign.outputs.enabled == 'true'
+        run: |
+          xcodebuild -project ios/App/App.xcodeproj -scheme App \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath $RUNNER_TEMP/App.xcarchive archive
+          xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive \
+            -exportOptionsPlist $RUNNER_TEMP/ExportOptions.plist \
+            -exportPath $RUNNER_TEMP/export
+          mkdir -p $RUNNER_TEMP/ipa && cp $RUNNER_TEMP/export/*.ipa $RUNNER_TEMP/ipa/
+
+      # ───────── 未簽章 ─────────
+      - name: Archive (unsigned)
+        if: steps.sign.outputs.enabled != 'true'
+        run: |
+          xcodebuild -project ios/App/App.xcodeproj -scheme App \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath $RUNNER_TEMP/App.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            archive
+          cd $RUNNER_TEMP
+          mkdir -p Payload ipa
+          cp -R App.xcarchive/Products/Applications/App.app Payload/
+          zip -qry ipa/App-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipa-${{ github.run_number }}
+          path: ${{ runner.temp }}/ipa/*.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Cleanup keychain
+        if: always() && steps.sign.outputs.enabled == 'true'
+        run: security delete-keychain $RUNNER_TEMP/build.keychain-db || true
