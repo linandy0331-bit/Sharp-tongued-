@@ -1,6 +1,0 @@
-{
-  "appId": "tw.example.roastfood",
-  "appName": "毒舌吃飯",
-  "webDir": "dist/public",
-  "ios": { "contentInset": "never", "backgroundColor": "#000000" }
-}
